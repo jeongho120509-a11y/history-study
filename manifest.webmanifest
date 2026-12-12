@@ -1,0 +1,12 @@
+{
+  "name": "역사 한 칸 - 중학교 역사 공부",
+  "short_name": "역사 한 칸",
+  "lang": "ko-KR",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#f5f4ee",
+  "theme_color": "#276b55",
+  "icons": [
+    {"src":"icon.svg","sizes":"any","type":"image/svg+xml","purpose":"any maskable"}
+  ]
+}
