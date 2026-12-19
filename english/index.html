@@ -366,14 +366,39 @@ document.addEventListener('keydown',e=>{
 window.addEventListener('pagehide',halt)
 paths.mic='M9 5a3 3 0 0 1 6 0v6a3 3 0 0 1-6 0ZM5 10v1a7 7 0 0 0 14 0v-1M12 18v4M9 22h6'
 let practice=null,online=false
-function compareWords(source,said){
- const tokens=x=>norm(x).split(' ').filter(Boolean)
- let a=tokens(source),b=tokens(said),n=a.length,m=b.length
- let d=Array.from({length:n+1},()=>Array(m+1).fill(0))
- for(let i=1;i<=n;i++)for(let j=1;j<=m;j++)d[i][j]=a[i-1]===b[j-1]?1+d[i-1][j-1]:Math.max(d[i-1][j],d[i][j-1])
- let missing=[],i=n,j=m
- while(i){if(j&&a[i-1]===b[j-1]){i--;j--}else if(j&&d[i][j-1]>d[i-1][j])j--;else missing.unshift(a[--i])}
- return '<div class="note"><b>단어 일치율 '+Math.round(100*d[n][m]/Math.max(n,m,1))+'% · '+d[n][m]+'/'+n+'개 일치</b><p>인식 결과　'+esc(said)+'</p><p>'+(missing.length?'다시 연습할 단어　'+esc(missing.join(', ')):m>n?'추가로 인식된 단어를 확인해 보세요.':'모든 단어를 순서대로 말했어요!')+'</p><small>음성 인식 오류가 있을 수 있어요. 발음의 정확도를 직접 측정한 점수는 아니에요.</small></div>'
+function speechTokens(s){
+ const form={dont:'do not',doesnt:'does not',didnt:'did not',isnt:'is not',wasnt:'was not',werent:'were not',havent:'have not',hasnt:'has not',couldnt:'could not',wouldnt:'would not',shouldnt:'should not',cant:'can not',cannot:'can not',wont:'will not',im:'i am',ive:'i have',youre:'you are',theyre:'they are',whats:'what is',thats:'that is',theres:'there is',"it's":'it is',"let's":'let us',"i'll":'i will',"you'll":'you will',"we'll":'we will',"we're":'we are',"he's":'he is',"she's":'she is',2:'two',6:'six',8:'eight',10:'ten',50:'fifty',100:'one hundred',284:'two hundred eighty four',360:'three hundred sixty',1877:'eighteen seventy seven',1889:'eighteen eighty nine',1900:'nineteen hundred','1900s':'nineteen hundreds',1904:'nineteen oh four',3000:'three thousand',8600:'eight thousand six hundred'}
+ return s.toLowerCase().normalize('NFKC').replace(/[’‘]/g,"'").replace(/(\d),(\d)/g,'$1$2').replace(/\$(\d+)/g,'$1 dollars').replace(/(\d+)°/g,'$1 degrees').replace(/\ba\.?\s*i\b|\ba\.?\s*m\b|\bt\.?\s*v\b/g,x=>x.replace(/[^a-z]/g,'')).replace(/\b(un hei|eun hae|eun hye|eunhye)\b/g,'unhei').replace(/\blyre bird(s?)\b/g,'lyrebird$1').replace(/\b(mr|mister)\b/g,'mister').replace(/[^a-z0-9'가-힣]+/g,' ').trim().split(/\s+/).map(w=>{
+ let bare=w.replaceAll("'","")
+ return Object.hasOwn(form,w)?form[w]:Object.hasOwn(form,bare)?form[bare]:bare
+ }).join(' ').replace(/\bhundred and (?=eighty|sixty)/g,'hundred ').split(' ').filter(Boolean)
+}
+function matchSpeech(source,said){
+ const a=speechTokens(source),b=speechTokens(said),n=a.length,m=b.length
+ const d=Array.from({length:n+1},(_,i)=>Array.from({length:m+1},(_,j)=>i+j))
+ const extra=j=>j>1&&b[j-1]===b[j-2]?0:1
+ for(let i=1;i<=n;i++)for(let j=1;j<=m;j++)
+  d[i][j]=Math.min(d[i-1][j-1]+(a[i-1]===b[j-1]?0:1),d[i-1][j]+1,d[i][j-1]+extra(j))
+ let i=n,j=m,issues=[],hits=0,repeated=0
+ while(i||j){
+  if(i&&j&&a[i-1]===b[j-1]&&d[i][j]===d[i-1][j-1]){hits++;i--;j--;continue}
+  if(j&&d[i][j]===d[i][j-1]+extra(j)){if(extra(j))issues.unshift('추가로 들린 말 · '+b[j-1]);else repeated++;j--}
+  else if(i&&d[i][j]===d[i-1][j]+1)issues.unshift('인식되지 않은 말 · '+a[--i])
+  else{issues.unshift('다르게 들린 말 · '+b[--j]+' → '+a[--i])}
+ }
+ return {score:Math.max(0,Math.round(100*(1-d[n][m]/Math.max(n,1)))),hits,n,issues,repeated}
+}
+function compareWords(source,said,alternate=false){
+ let r=matchSpeech(source,said)
+ return '<div class="note"><b>단어 일치율 '+r.score+'% · '+r.hits+'/'+r.n+'개 일치</b><p>인식 결과　'+esc(said)+'</p><p class="blue">'+(r.issues.length?r.issues.map(esc).join('<br>'):'모든 단어가 순서대로 들렸어요!')+'</p><small>'+(alternate?'비슷한 신뢰도의 인식 후보 중 본문에 가까운 표현을 반영했어요. ':'')+(r.repeated?'바로 반복한 단어는 한 번만 세었어요. ':'')+'축약형과 숫자를 풀어 비교해요. 발음 자체의 점수가 아니며 인식 오류가 있을 수 있어요.</small></div>'
+}
+function chooseSpeech(e,results){
+ let pool=[{text:'',cost:0}]
+ for(let group of results){
+  const first=group[0],opts=Array.from(group).slice(0,4).filter((v,i)=>!i||v.confidence>0&&first.confidence>0&&first.confidence-v.confidence<=.09)
+  pool=pool.flatMap(p=>opts.map((v,i)=>({text:(p.text+' '+v.transcript).trim(),cost:p.cost+(i?3+i+Math.max(0,first.confidence-v.confidence)*75:0)}))).sort((a,b)=>a.cost-b.cost).slice(0,16)
+ }
+ return pool.map(p=>({...p,rank:matchSpeech(e,p.text).score-p.cost})).sort((a,b)=>b.rank-a.rank)[0]
 }
 function disposePractice(){
  let a=practice;if(!a)return
@@ -398,11 +423,27 @@ function openPractice(){
  const live=()=>practice===a&&dialog.open
  function release(){clearInterval(a.timer);a.stream?.getTracks().forEach(t=>t.stop());model.disabled=false;if(box)box.disabled=false}
  function again(){recBtn.disabled=false;recBtn.textContent='다시 녹음';recBtn.style.background='';recBtn.onclick=()=>{openPractice();$('#record').click()}}
+ function display(){
+  if(!live()||!a.online)return
+  const out=$('#matches')
+  if(a.problem&&a.problem!=='aborted'){
+   out.textContent=({'network':'음성 인식 서버에 연결되지 않았어요. 인터넷 연결을 확인해 주세요.','not-allowed':'브라우저에서 음성 인식 권한을 허용해 주세요.','no-speech':'말소리를 인식하지 못했어요. 녹음 시작 후 안내를 보고 읽어 주세요.'})[a.problem]||'음성 인식을 사용할 수 없어요. 다른 브라우저에서 시도해 주세요.'
+   return
+  }
+  if(!a.done)return
+  if(!a.ended||!a.analyzed){out.textContent='단어 인식 결과를 확인하고 있어요.';return}
+  if(!said.trim()||a.quiet){out.textContent='인식한 말이 부족해 채점을 보류했어요. 마이크를 확인하고 다시 읽어 주세요.';return}
+  if(a.groups.some(g=>!g.isFinal||g[0].confidence>0&&g[0].confidence<.45)||a.early&&matchSpeech(e,said).score<95){
+   out.textContent='인식이 불확실해 채점을 보류했어요. 다시 한 번 읽어 주세요. 들린 말 · '+said;return
+  }
+  const best=chooseSpeech(e,a.groups)
+  out.innerHTML=compareWords(e,best.text,best.cost>0)
+ }
  function finish(){
   if(!live()||a.rec.state!=='recording')return
-  a.rec.stop();try{a.recog?.stop()}catch{}
+  a.done=true;a.rec.stop();try{a.recog?.stop()}catch{}
   release();recBtn.disabled=true;status.textContent='녹음을 분석하고 있어요.'
-  a.timeout=setTimeout(()=>{try{a.recog?.abort()}catch{}},3500)
+  a.timeout=setTimeout(()=>{if(!live()||a.ended)return;a.ended=true;try{a.recog?.abort()}catch{};display()},5500)
  }
  recBtn.onclick=async()=>{
   halt();recBtn.disabled=model.disabled=true;if(box)box.disabled=true
@@ -412,7 +453,7 @@ function openPractice(){
    const ctx=a.ctx=new (window.AudioContext||window.webkitAudioContext)()
    await ctx.resume()
    if(!live())return
-   a.stream=await navigator.mediaDevices.getUserMedia({audio:true})
+   a.stream=await navigator.mediaDevices.getUserMedia({audio:{noiseSuppression:true,echoCancellation:true,autoGainControl:true,channelCount:1}})
    if(!live()){a.stream.getTracks().forEach(t=>t.stop());return}
    const rec=a.rec=new MediaRecorder(a.stream),parts=[]
    rec.ondataavailable=ev=>{if(ev.data.size)parts.push(ev.data)}
@@ -428,19 +469,33 @@ function openPractice(){
      let [mine,base]=await Promise.all([blob.arrayBuffer().then(x=>ctx.decodeAudioData(x)),ctx.decodeAudioData(ref.buffer)])
      if(!live())return
      const [sec,gaps]=timing(mine),target=timing(base)[0]/s.rate
-     $('#feedback').innerHTML='<div class="note">'+(sec<.12?'목소리가 잘 들리지 않아요. 마이크 가까이에서 다시 말해 보세요.':'<b>내 말하기 '+sec.toFixed(1)+'초 · 모범 '+target.toFixed(1)+'초</b><p>'+(sec>target*1.3?'모범보다 느려요. 의미 단위로 연결해 보세요.':sec<target*.72?'모범보다 짧아요. 빠뜨린 단어가 있는지 확인해 보세요.':'모범과 비슷한 속도예요.')+'</p>0.8초 이상 멈춤 '+gaps+'회')+'</div>'
+     a.quiet=sec<.12;$('#feedback').innerHTML='<div class="note">'+(sec<.12?'목소리가 잘 들리지 않아요. 마이크 가까이에서 다시 말해 보세요.':'<b>내 말하기 '+sec.toFixed(1)+'초 · 모범 '+target.toFixed(1)+'초</b><p>'+(sec>target*1.3?'모범보다 느려요. 의미 단위로 연결해 보세요.':sec<target*.72?'모범보다 짧아요. 빠뜨린 단어가 있는지 확인해 보세요.':'모범과 비슷한 속도예요.')+'</p>0.8초 이상 멈춤 '+gaps+'회')+'</div>'
     }catch{if(live())$('#feedback').textContent='속도를 분석하지 못했어요. 녹음을 다시 들어 보세요.'}
-    if(live()){again();if(a.online&&!said)$('#matches').textContent='영어 단어를 인식하지 못했어요. 인터넷 연결과 음성 인식 권한을 확인해 주세요.'}
+    if(live()){a.analyzed=true;again();display()}
    }
-   rec.start();a.online=box?.checked
+   rec.start();a.online=!!box?.checked
    if(a.online)try{
-    let r=a.recog=new SR();r.lang='en-US';r.continuous=true;r.interimResults=false
-    r.onresult=ev=>{if(!live())return;said=Array.from(ev.results,x=>x[0].transcript).join(' ').trim();if(said)$('#matches').innerHTML=compareWords(e,said)}
-    r.start()
-   }catch{}
+    let r=a.recog=new SR()
+    r.lang='en-US';r.continuous=true;r.interimResults=true;r.maxAlternatives=4
+    a.ready=false
+    const output=$('#matches')
+    r.onstart=()=>{if(live()&&!a.done){a.ready=true;status.textContent='지금 읽어 주세요. 다 읽으면 녹음 종료를 누르세요.'}}
+    r.onresult=ev=>{
+     if(!live()||a.ended)return
+     a.groups=Array.from(ev.results)
+     said=a.groups.map(x=>x[0].transcript.trim()).join(' ')
+     output.textContent='듣는 중 · '+said
+    }
+    r.onerror=ev=>{if(live()){a.problem=ev.error;display()}}
+    r.onend=()=>{if(!live())return;a.ended=true;clearTimeout(a.timeout)
+     if(!a.done){a.early=true;status.textContent='단어 인식이 먼저 끝났어요. 녹음은 계속됩니다.'}
+     display()
+    }
+    try{r.start()}catch{a.problem='start';a.ended=true}
+   }catch{a.problem='start';a.ended=true}
    recBtn.disabled=false;recBtn.style.background='#cb394c';recBtn.onclick=finish
-   let start=Date.now();status.textContent='지금 영어로 읽어 보세요. 다 읽으면 녹음 종료를 누르세요.'
-   const tick=()=>{let n=Math.floor((Date.now()-start)/1000);recBtn.textContent='● 녹음 종료 · '+n+'초';if(n>=60)finish()}
+   let start=Date.now();status.textContent=a.online&&!a.ready&&!a.problem?'음성 인식 준비 중 · 잠시 기다려 주세요.':'지금 영어로 읽어 보세요. 다 읽으면 녹음 종료를 누르세요.'
+   const tick=()=>{if(a.online&&!a.ready&&Date.now()-start>3500)status.textContent='단어 인식 연결이 지연되고 있어요. 녹음은 진행 중이에요.';let n=Math.floor((Date.now()-start)/1000);recBtn.textContent='● 녹음 종료 · '+n+'초';if(n>=60)finish()}
    tick();a.timer=setInterval(tick,250)
   }catch(err){if(live()){release();again();status.textContent=err.name==='NotAllowedError'?'마이크 권한이 꺼져 있어요. 사이트 설정에서 허용한 후 다시 시도하세요.':'마이크를 열 수 없어요. Chrome이나 Edge에서 마이크 연결을 확인해 주세요.'}}
  }
